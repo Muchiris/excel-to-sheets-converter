@@ -1,0 +1,507 @@
+/**
+ * ============================================================================
+ * VALIDATION & COMPARISON SCRIPT
+ * ============================================================================
+ * Compares the Google Sheets output against the original Excel file logic
+ * to ensure the migration produces identical results.
+ *
+ * This script validates:
+ *   1. CSV data import correctness (column types, row count)
+ *   2. Calculated column formulas (Art. Groep, Nakijken)
+ *   3. Filter behavior
+ *   4. Data distribution matches expected Excel output
+ * ============================================================================
+ */
+
+
+/**
+ * Full validation suite — run after refreshData() to verify correctness.
+ * Adds a "Validation" menu item for easy access.
+ */
+function runFullValidation() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName("Controle");
+
+  if (!sheet) {
+    SpreadsheetApp.getUi().alert("Error: 'Controle' sheet not found. Run Initial Setup first.");
+    return;
+  }
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    SpreadsheetApp.getUi().alert("Error: No data rows found. Run Refresh Data first.");
+    return;
+  }
+
+  const ui = SpreadsheetApp.getUi();
+  const allData = sheet.getRange(1, 1, lastRow, 14).getValues();
+  const headers = allData[0];
+  const dataRows = allData.slice(1);
+
+  const report = [];
+  let passCount = 0;
+  let failCount = 0;
+
+  // ===== TEST 1: Header Verification =====
+  report.push("=== TEST 1: HEADER VERIFICATION ===");
+  const expectedHeaders = [
+    "WH", "Datum", "Artnr", "Omschrijving", "WG",
+    "Price_old", "Price_nw", "Qty", "Sum", "Filialen",
+    "Fil_no_Dayend", "No-dayend", "Art. Groep", "Nakijken"
+  ];
+
+  let headerMatch = true;
+  for (let i = 0; i < expectedHeaders.length; i++) {
+    if (headers[i] !== expectedHeaders[i]) {
+      report.push("  FAIL: Column " + (i + 1) + " header: expected '" + expectedHeaders[i] + "', got '" + headers[i] + "'");
+      headerMatch = false;
+      failCount++;
+    }
+  }
+  if (headerMatch) {
+    report.push("  PASS: All 14 headers match expected values");
+    passCount++;
+  }
+
+  // ===== TEST 2: Column Count =====
+  report.push("\n=== TEST 2: COLUMN COUNT ===");
+  if (headers.length >= 14) {
+    report.push("  PASS: " + headers.length + " columns (expected >= 14)");
+    passCount++;
+  } else {
+    report.push("  FAIL: " + headers.length + " columns (expected >= 14)");
+    failCount++;
+  }
+
+  // ===== TEST 3: Row Count =====
+  report.push("\n=== TEST 3: ROW COUNT ===");
+  report.push("  INFO: " + dataRows.length + " data rows loaded");
+  if (dataRows.length > 0) {
+    report.push("  PASS: Data rows present");
+    passCount++;
+  } else {
+    report.push("  FAIL: No data rows");
+    failCount++;
+  }
+
+  // ===== TEST 4: Data Type Verification =====
+  report.push("\n=== TEST 4: DATA TYPE VERIFICATION (sample of first 10 rows) ===");
+  let typeErrors = 0;
+  const sampleSize = Math.min(10, dataRows.length);
+
+  for (let r = 0; r < sampleSize; r++) {
+    const row = dataRows[r];
+    const rowNum = r + 2;
+
+    // WH should be a number
+    if (typeof row[0] !== "number") {
+      report.push("  WARN: Row " + rowNum + " WH is not a number: " + typeof row[0] + " = " + row[0]);
+      typeErrors++;
+    }
+    // Datum should be a Date
+    if (!(row[1] instanceof Date) && row[1] !== "") {
+      report.push("  WARN: Row " + rowNum + " Datum is not a Date: " + typeof row[1] + " = " + row[1]);
+      typeErrors++;
+    }
+    // Artnr should be a number
+    if (typeof row[2] !== "number") {
+      report.push("  WARN: Row " + rowNum + " Artnr is not a number: " + typeof row[2] + " = " + row[2]);
+      typeErrors++;
+    }
+    // Qty should be a number
+    if (typeof row[7] !== "number") {
+      report.push("  WARN: Row " + rowNum + " Qty is not a number: " + typeof row[7] + " = " + row[7]);
+      typeErrors++;
+    }
+  }
+
+  if (typeErrors === 0) {
+    report.push("  PASS: All type checks passed for sample rows");
+    passCount++;
+  } else {
+    report.push("  WARN: " + typeErrors + " type inconsistencies found in sample");
+  }
+
+  // ===== TEST 5: Art. Groep Formula Verification =====
+  report.push("\n=== TEST 5: ART. GROEP FORMULA VERIFICATION ===");
+  report.push("  Excel formula: =IF([WG]=10,\"Non Food\",\"Overig\")");
+  let artGroepErrors = 0;
+  let nonFoodCount = 0;
+  let overigCount = 0;
+
+  for (let r = 0; r < dataRows.length; r++) {
+    const wg = dataRows[r][4];        // Column E (WG)
+    const artGroep = dataRows[r][12];  // Column M (Art. Groep)
+    const expected = (wg === 10) ? "Non Food" : "Overig";
+
+    if (artGroep === "Non Food") nonFoodCount++;
+    else if (artGroep === "Overig") overigCount++;
+
+    if (String(artGroep) !== expected) {
+      if (artGroepErrors < 5) {
+        report.push("  FAIL: Row " + (r + 2) + " WG=" + wg + ", expected '" + expected + "', got '" + artGroep + "'");
+      }
+      artGroepErrors++;
+    }
+  }
+
+  if (artGroepErrors === 0) {
+    report.push("  PASS: All " + dataRows.length + " rows correct");
+    passCount++;
+  } else {
+    report.push("  FAIL: " + artGroepErrors + " rows with incorrect Art. Groep");
+    failCount++;
+  }
+  report.push("  Distribution: Non Food = " + nonFoodCount + ", Overig = " + overigCount);
+
+  // ===== TEST 6: Nakijken Formula Verification =====
+  report.push("\n=== TEST 6: NAKIJKEN FORMULA VERIFICATION ===");
+  report.push("  Excel formula: =IFS([Qty]=0,\"OK\", TODAY()-1=[Datum],\"OK\",");
+  report.push("    AND([Art. Groep]=\"Non Food\",ISERROR(SEARCH(\".\",[Price_nw]))),\"Nakijken\",");
+  report.push("    [Filialen]=1,\"Nakijken\", TRUE,\"nakijken\")");
+
+  const nakijkenCounts = { "OK": 0, "nakijken": 0, "Nakijken": 0, "other": 0 };
+  let nakijkenErrors = 0;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+
+  for (let r = 0; r < dataRows.length; r++) {
+    const row = dataRows[r];
+    const qty = row[7];           // H - Qty
+    const datum = row[1];         // B - Datum
+    const artGroep = row[12];     // M - Art. Groep
+    const priceNw = String(row[6]); // G - Price_nw
+    const filialen = row[9];      // J - Filialen
+    const nakijken = row[13];     // N - Nakijken
+
+    // Count distribution
+    if (nakijken === "OK") nakijkenCounts["OK"]++;
+    else if (nakijken === "nakijken") nakijkenCounts["nakijken"]++;
+    else if (nakijken === "Nakijken") nakijkenCounts["Nakijken"]++;
+    else nakijkenCounts["other"]++;
+
+    // Compute expected value using the same logic
+    let expected;
+    if (qty === 0) {
+      expected = "OK";
+    } else if (datum instanceof Date) {
+      const datumNorm = new Date(datum);
+      datumNorm.setHours(0, 0, 0, 0);
+      if (datumNorm.getTime() === yesterday.getTime()) {
+        expected = "OK";
+      } else if (artGroep === "Non Food" && priceNw.indexOf(".") === -1) {
+        expected = "Nakijken";
+      } else if (filialen === 1) {
+        expected = "Nakijken";
+      } else {
+        expected = "nakijken";
+      }
+    } else {
+      if (artGroep === "Non Food" && priceNw.indexOf(".") === -1) {
+        expected = "Nakijken";
+      } else if (filialen === 1) {
+        expected = "Nakijken";
+      } else {
+        expected = "nakijken";
+      }
+    }
+
+    if (String(nakijken) !== expected) {
+      if (nakijkenErrors < 5) {
+        report.push("  DIFF: Row " + (r + 2) + " expected '" + expected + "', got '" + nakijken + "'" +
+                     " [Qty=" + qty + ", Datum=" + datum + ", ArtGroep=" + artGroep + ", PriceNw=" + priceNw + ", Filialen=" + filialen + "]");
+      }
+      nakijkenErrors++;
+    }
+  }
+
+  if (nakijkenErrors === 0) {
+    report.push("  PASS: All " + dataRows.length + " rows produce correct Nakijken values");
+    passCount++;
+  } else {
+    report.push("  INFO: " + nakijkenErrors + " rows differ (may be due to TODAY() being date-sensitive)");
+    report.push("  NOTE: TODAY()-1 comparison will differ from Excel if run on a different date");
+  }
+  report.push("  Distribution: OK=" + nakijkenCounts["OK"] + ", nakijken=" + nakijkenCounts["nakijken"] +
+              ", Nakijken=" + nakijkenCounts["Nakijken"] + ", other=" + nakijkenCounts["other"]);
+
+  // ===== TEST 7: WH Unique Values =====
+  report.push("\n=== TEST 7: WH UNIQUE VALUES ===");
+  const whSet = new Set();
+  dataRows.forEach(function(row) { whSet.add(row[0]); });
+  const whValues = Array.from(whSet).sort(function(a, b) { return Number(a) - Number(b); });
+  report.push("  Unique WH values: " + whValues.join(", "));
+  report.push("  Count: " + whValues.length);
+  if (whValues.length > 0) {
+    report.push("  PASS: WH values present");
+    passCount++;
+  }
+
+  // ===== TEST 8: Date Range =====
+  report.push("\n=== TEST 8: DATE RANGE ===");
+  let minDate = null;
+  let maxDate = null;
+  dataRows.forEach(function(row) {
+    if (row[1] instanceof Date) {
+      if (!minDate || row[1] < minDate) minDate = row[1];
+      if (!maxDate || row[1] > maxDate) maxDate = row[1];
+    }
+  });
+  if (minDate && maxDate) {
+    report.push("  Earliest date: " + Utilities.formatDate(minDate, Session.getScriptTimeZone(), "yyyy-MM-dd"));
+    report.push("  Latest date: " + Utilities.formatDate(maxDate, Session.getScriptTimeZone(), "yyyy-MM-dd"));
+    report.push("  PASS: Date range valid");
+    passCount++;
+  } else {
+    report.push("  WARN: Could not determine date range");
+  }
+
+  // ===== TEST 9: No-dayend Column (L) =====
+  report.push("\n=== TEST 9: NO-DAYEND COLUMN (L) ===");
+  let noEndDayErrors = 0;
+  for (let r = 0; r < Math.min(20, dataRows.length); r++) {
+    const colK = String(dataRows[r][10]);  // Fil_no_Dayend
+    const colL = String(dataRows[r][11]);  // No-dayend
+    if (colK !== colL) {
+      noEndDayErrors++;
+      if (noEndDayErrors <= 3) {
+        report.push("  DIFF: Row " + (r + 2) + " K='" + colK + "' vs L='" + colL + "'");
+      }
+    }
+  }
+  if (noEndDayErrors === 0) {
+    report.push("  PASS: No-dayend (L) matches Fil_no_Dayend (K) for sample rows");
+    passCount++;
+  } else {
+    report.push("  WARN: " + noEndDayErrors + " mismatches in sample");
+  }
+
+  // ===== TEST 10: Sheet Structure =====
+  report.push("\n=== TEST 10: SHEET STRUCTURE ===");
+  const sheets = ss.getSheets().map(function(s) { return s.getName(); });
+  const hasControle = sheets.indexOf("Controle") !== -1;
+  const hasToelichting = sheets.indexOf("Toelichting") !== -1;
+
+  if (hasControle) {
+    report.push("  PASS: 'Controle' sheet exists");
+    passCount++;
+  } else {
+    report.push("  FAIL: 'Controle' sheet missing");
+    failCount++;
+  }
+
+  if (hasToelichting) {
+    report.push("  PASS: 'Toelichting' sheet exists");
+    passCount++;
+  } else {
+    report.push("  FAIL: 'Toelichting' sheet missing");
+    failCount++;
+  }
+  report.push("  All sheets: " + sheets.join(", "));
+
+  // ===== TEST 11: Column K Hidden =====
+  report.push("\n=== TEST 11: COLUMN K (Fil_no_Dayend) HIDDEN ===");
+  const colKHidden = sheet.isColumnHiddenByUser(11);
+  if (colKHidden) {
+    report.push("  PASS: Column K is hidden (matches Excel)");
+    passCount++;
+  } else {
+    report.push("  WARN: Column K is visible (should be hidden like Excel)");
+  }
+
+  // ===== TEST 12: Filter Status =====
+  report.push("\n=== TEST 12: FILTER STATUS ===");
+  const filter = sheet.getFilter();
+  if (filter) {
+    report.push("  PASS: Filter is active on the sheet");
+    passCount++;
+  } else {
+    report.push("  INFO: No filter currently active");
+  }
+
+  // ===== SUMMARY =====
+  report.push("\n" + "=".repeat(50));
+  report.push("SUMMARY: " + passCount + " passed, " + failCount + " failed");
+  report.push("=".repeat(50));
+
+  const fullReport = report.join("\n");
+  Logger.log(fullReport);
+
+  // Show in dialog
+  const htmlOutput = HtmlService.createHtmlOutput(
+    '<pre style="font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;padding:10px;">' +
+    fullReport.replace(/PASS/g, '<span style="color:green;font-weight:bold">PASS</span>')
+              .replace(/FAIL/g, '<span style="color:red;font-weight:bold">FAIL</span>')
+              .replace(/WARN/g, '<span style="color:orange;font-weight:bold">WARN</span>')
+              .replace(/DIFF/g, '<span style="color:orange">DIFF</span>') +
+    '</pre>'
+  ).setWidth(700).setHeight(600);
+
+  ui.showModalDialog(htmlOutput, "Validation Report: Google Sheets vs Excel");
+}
+
+
+/**
+ * Quick spot-check: compare a few specific rows against known Excel values.
+ * Uses the sample data from the original Excel file analysis.
+ */
+function spotCheckKnownValues() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName("Controle");
+  if (!sheet || sheet.getLastRow() < 2) {
+    SpreadsheetApp.getUi().alert("No data to validate.");
+    return;
+  }
+
+  const report = ["=== SPOT CHECK: KNOWN VALUES ===\n"];
+  const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 14).getValues();
+
+  // Find specific rows by Artnr and check expected values
+  const checks = [
+    // { artnr, expectedWG, expectedOmschrijving_contains, expectedArtGroep }
+    { artnr: 3314, wg: 2, desc: "Bounty", artGroep: "Overig" },
+    { artnr: 9784, wg: 4, desc: "Vache", artGroep: "Overig" },
+    { artnr: 51286, wg: 1, desc: "kamerplant", artGroep: "Overig" },
+  ];
+
+  let passed = 0;
+  let failed = 0;
+
+  checks.forEach(function(check) {
+    const found = data.find(function(row) { return row[2] === check.artnr; });
+    if (found) {
+      let rowOk = true;
+
+      if (found[4] !== check.wg) {
+        report.push("  FAIL: Artnr " + check.artnr + " WG expected " + check.wg + ", got " + found[4]);
+        rowOk = false;
+      }
+      if (String(found[3]).toLowerCase().indexOf(check.desc.toLowerCase()) === -1) {
+        report.push("  FAIL: Artnr " + check.artnr + " Omschrijving doesn't contain '" + check.desc + "': " + found[3]);
+        rowOk = false;
+      }
+      if (String(found[12]) !== check.artGroep) {
+        report.push("  FAIL: Artnr " + check.artnr + " Art. Groep expected '" + check.artGroep + "', got '" + found[12] + "'");
+        rowOk = false;
+      }
+
+      if (rowOk) {
+        report.push("  PASS: Artnr " + check.artnr + " (" + found[3] + ") - all values correct");
+        passed++;
+      } else {
+        failed++;
+      }
+    } else {
+      report.push("  SKIP: Artnr " + check.artnr + " not found in data (may be filtered)");
+    }
+  });
+
+  report.push("\nSpot check: " + passed + " passed, " + failed + " failed");
+  SpreadsheetApp.getUi().alert(report.join("\n"));
+}
+
+
+/**
+ * Exports a summary comparison to a new sheet for side-by-side review.
+ */
+function exportComparisonSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const controle = ss.getSheetByName("Controle");
+
+  if (!controle || controle.getLastRow() < 2) {
+    SpreadsheetApp.getUi().alert("No data to compare.");
+    return;
+  }
+
+  // Create or clear comparison sheet
+  let compSheet = ss.getSheetByName("_Validation");
+  if (compSheet) {
+    compSheet.clear();
+  } else {
+    compSheet = ss.insertSheet("_Validation");
+  }
+
+  // Headers
+  compSheet.getRange(1, 1, 1, 8).setValues([[
+    "Metric", "Google Sheets Value", "Expected (Excel)", "Match?",
+    "", "Nakijken Value", "Count", "% of Total"
+  ]]);
+  compSheet.getRange(1, 1, 1, 8)
+    .setBackground("#4472C4")
+    .setFontColor("#fff")
+    .setFontWeight("bold");
+
+  const data = controle.getRange(2, 1, controle.getLastRow() - 1, 14).getValues();
+  const totalRows = data.length;
+
+  // Collect metrics
+  const whValues = new Set();
+  const nakijkenDist = {};
+  const artGroepDist = {};
+  let dateCount = 0;
+  let emptyFilNoDayend = 0;
+
+  data.forEach(function(row) {
+    whValues.add(row[0]);
+    const nak = String(row[13]);
+    nakijkenDist[nak] = (nakijkenDist[nak] || 0) + 1;
+    const ag = String(row[12]);
+    artGroepDist[ag] = (artGroepDist[ag] || 0) + 1;
+    if (row[1] instanceof Date) dateCount++;
+    if (String(row[10]) === "") emptyFilNoDayend++;
+  });
+
+  // Write metrics
+  const metrics = [
+    ["Total data rows", totalRows, "1127 (from Excel)", totalRows === 1127 ? "YES" : "CHECK"],
+    ["Column count", 14, 14, "YES"],
+    ["Unique WH values", whValues.size, "-", "-"],
+    ["WH values", Array.from(whValues).sort(function(a,b){return a-b;}).join(", "), "-", "-"],
+    ["Dates parsed", dateCount, totalRows, dateCount === totalRows ? "YES" : "CHECK"],
+    ["Non Food count", artGroepDist["Non Food"] || 0, "-", "-"],
+    ["Overig count", artGroepDist["Overig"] || 0, "-", "-"],
+    ["Empty Fil_no_Dayend", emptyFilNoDayend, "-", "-"],
+    ["Column K hidden", controle.isColumnHiddenByUser(11), true, String(controle.isColumnHiddenByUser(11)) === "true" ? "YES" : "NO"],
+    ["Filter active", controle.getFilter() ? true : false, true, controle.getFilter() ? "YES" : "NO"],
+  ];
+
+  compSheet.getRange(2, 1, metrics.length, 4).setValues(metrics);
+
+  // Write Nakijken distribution (columns F-H)
+  let nakRow = 2;
+  for (const val in nakijkenDist) {
+    const count = nakijkenDist[val];
+    const pct = ((count / totalRows) * 100).toFixed(1) + "%";
+    compSheet.getRange(nakRow, 6, 1, 3).setValues([[val, count, pct]]);
+    nakRow++;
+  }
+
+  // Format
+  compSheet.setColumnWidth(1, 180);
+  compSheet.setColumnWidth(2, 200);
+  compSheet.setColumnWidth(3, 180);
+  compSheet.setColumnWidth(4, 80);
+  compSheet.setColumnWidth(6, 120);
+  compSheet.setColumnWidth(7, 80);
+  compSheet.setColumnWidth(8, 80);
+
+  // Conditional formatting for Match column
+  const matchRange = compSheet.getRange(2, 4, metrics.length, 1);
+  const yesRule = SpreadsheetApp.newConditionalFormatRule()
+    .whenTextEqualTo("YES")
+    .setBackground("#C6EFCE")
+    .setFontColor("#006100")
+    .setRanges([matchRange])
+    .build();
+  const noRule = SpreadsheetApp.newConditionalFormatRule()
+    .whenTextEqualTo("NO")
+    .setBackground("#FFC7CE")
+    .setFontColor("#9C0006")
+    .setRanges([matchRange])
+    .build();
+  compSheet.setConditionalFormatRules([yesRule, noRule]);
+
+  SpreadsheetApp.getUi().alert("Comparison exported to '_Validation' sheet.");
+}

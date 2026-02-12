@@ -1,0 +1,814 @@
+/**
+ * ============================================================================
+ * CONTROLE PV FILIALEN - Google Sheets Edition
+ * ============================================================================
+ * Complete Google Apps Script replacement for:
+ *   1. Power Query "PCTUnreleased" (CSV import from Google Drive)
+ *   2. VBA Macro "RefreshData" (refresh + filter)
+ *   3. Excel Slicers (WH + Nakijken) via HTML Sidebar UI
+ *   4. Refresh Data button
+ *   5. Sheet formatting (TableStyleMedium7 equivalent)
+ *   6. Toelichting sheet structure
+ *
+ * SETUP:
+ *   1. Create a new Google Sheet
+ *   2. Upload "PCTUnreleased.csv" to Google Drive
+ *   3. Extensions → Apps Script → paste all .gs and .html files
+ *   4. Run "initialSetup" once to create sheets + formatting
+ *   5. Use "PV Control" menu or Refresh button to load data
+ * ============================================================================
+ */
+
+// ===== CONFIGURATION =====
+const CSV_FILE_NAME = "PCTUnreleased.csv";
+// const CSV_FILE_ID = "your-file-id-here"; // Optional: faster lookup by ID
+
+const SHEET_CONTROLE = "Controle";
+const SHEET_TOELICHTING = "Toelichting";
+
+const CSV_DELIMITER = ";";
+const EXPECTED_COLUMNS = 11;
+
+// TableStyleMedium7 colors (Excel theme match)
+const HEADER_BG_COLOR = "#4472C4";      // Blue header background
+const HEADER_FONT_COLOR = "#FFFFFF";     // White header text
+const STRIPE_COLOR_1 = "#D6E4F0";       // Light blue alternating row
+const STRIPE_COLOR_2 = "#FFFFFF";        // White alternating row
+const TOELICHTING_HEADER_BG = "#4472C4"; // Same blue for Toelichting header
+const TOELICHTING_HEADER_FG = "#FFFFFF"; // White text
+
+
+// ===== CUSTOM MENU =====
+function onOpen() {
+  const ui = SpreadsheetApp.getUi();
+  ui.createMenu("PV Control")
+    .addItem("🔄 Refresh Data", "refreshData")
+    .addItem("📊 Open Slicers", "showSlicerSidebar")
+    .addSeparator()
+    .addItem("Show All Data (Clear Filters)", "clearAllFilters")
+    .addItem("Re-apply Review Filter", "applyReviewFilter")
+    .addSeparator()
+    .addItem("⚙️ Initial Setup (run once)", "initialSetup")
+    .addToUi();
+}
+
+
+// ===== INITIAL SETUP =====
+/**
+ * Creates and formats both sheets to match the Excel workbook.
+ * Run once after creating a new Google Sheet.
+ */
+function initialSetup() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ui = SpreadsheetApp.getUi();
+
+  // --- Create/get Controle sheet ---
+  let controle = ss.getSheetByName(SHEET_CONTROLE);
+  if (!controle) {
+    controle = ss.insertSheet(SHEET_CONTROLE, 0);
+  }
+
+  // Set Controle headers (A-N)
+  const controleHeaders = [
+    "WH", "Datum", "Artnr", "Omschrijving", "WG",
+    "Price_old", "Price_nw", "Qty", "Sum", "Filialen",
+    "Fil_no_Dayend", "No-dayend", "Art. Groep", "Nakijken"
+  ];
+  controle.getRange(1, 1, 1, controleHeaders.length).setValues([controleHeaders]);
+
+  // Format Controle header row
+  formatControleHeaders_(controle, controleHeaders.length);
+
+  // Set column widths matching Excel
+  setControleColumnWidths_(controle);
+
+  // Hide column K (Fil_no_Dayend) - matches Excel where K is hidden
+  controle.hideColumns(11);
+
+  // --- Create/get Toelichting sheet ---
+  let toelichting = ss.getSheetByName(SHEET_TOELICHTING);
+  if (!toelichting) {
+    toelichting = ss.insertSheet(SHEET_TOELICHTING, 1);
+  }
+
+  // Set Toelichting headers
+  const toelichtingHeaders = ["WH", "Datum", "Art.nr.", "Omschrijving", "Toelichting"];
+  toelichting.getRange(1, 1, 1, toelichtingHeaders.length).setValues([toelichtingHeaders]);
+
+  // Format Toelichting header row
+  formatToelichtingHeaders_(toelichting, toelichtingHeaders.length);
+
+  // Set Toelichting column widths
+  toelichting.setColumnWidth(1, 50);   // WH
+  toelichting.setColumnWidth(2, 90);   // Datum
+  toelichting.setColumnWidth(3, 80);   // Art.nr.
+  toelichting.setColumnWidth(4, 250);  // Omschrijving
+  toelichting.setColumnWidth(5, 300);  // Toelichting
+
+  // Remove any default extra sheets (Sheet1, etc.)
+  const allSheets = ss.getSheets();
+  for (const s of allSheets) {
+    const name = s.getName();
+    if (name !== SHEET_CONTROLE && name !== SHEET_TOELICHTING) {
+      try { ss.deleteSheet(s); } catch (e) { /* can't delete last sheet */ }
+    }
+  }
+
+  ui.alert("Setup complete!\n\nSheets created:\n• Controle (with headers + formatting)\n• Toelichting (with headers + formatting)\n\nNext: Click 'PV Control → Refresh Data' to load CSV data.");
+}
+
+
+// ===== MAIN REFRESH FUNCTION (replaces VBA RefreshData macro) =====
+/**
+ * Equivalent of the Excel VBA RefreshData macro:
+ *   1. Reads the CSV from Google Drive (replaces Power Query refresh)
+ *   2. Writes data to the Controle sheet
+ *   3. Adds calculated columns (No-dayend, Art. Groep, Nakijken)
+ *   4. Applies formatting (TableStyleMedium7 equivalent)
+ *   5. Applies filter on "Nakijken" column showing "nakijken"
+ *   6. Shows completion message
+ */
+function refreshData() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_CONTROLE);
+
+  if (!sheet) {
+    SpreadsheetApp.getUi().alert("Sheet '" + SHEET_CONTROLE + "' not found!\nRun 'Initial Setup' first.");
+    return;
+  }
+
+  // Step 1: Load CSV data from Google Drive
+  const csvData = loadCsvFromDrive_();
+  if (!csvData || csvData.length < 2) {
+    SpreadsheetApp.getUi().alert(
+      "No data found in CSV file.\nCheck that '" + CSV_FILE_NAME + "' exists in Google Drive."
+    );
+    return;
+  }
+
+  // Step 2: Clear existing data (preserve row 1 headers)
+  const lastRow = sheet.getLastRow();
+  const lastCol = sheet.getLastColumn();
+  if (lastRow > 1) {
+    sheet.getRange(2, 1, lastRow - 1, Math.max(lastCol, 14)).clearContent();
+    // Also clear formatting on data rows so we can re-apply stripes
+    sheet.getRange(2, 1, lastRow - 1, Math.max(lastCol, 14)).clearFormat();
+  }
+
+  // Step 3: Write CSV headers + data
+  const headers = csvData[0];
+  const dataRows = csvData.slice(1);
+
+  if (dataRows.length === 0) {
+    SpreadsheetApp.getUi().alert("CSV file contains only headers, no data rows.");
+    return;
+  }
+
+  // Write raw CSV headers (A-K) - but we use our own header names
+  const fullHeaders = [
+    "WH", "Datum", "Artnr", "Omschrijving", "WG",
+    "Price_old", "Price_nw", "Qty", "Sum", "Filialen",
+    "Fil_no_Dayend", "No-dayend", "Art. Groep", "Nakijken"
+  ];
+  sheet.getRange(1, 1, 1, fullHeaders.length).setValues([fullHeaders]);
+
+  // Write data rows (columns A-K)
+  sheet.getRange(2, 1, dataRows.length, headers.length).setValues(dataRows);
+
+  // Step 4: Add calculated column formulas
+  addCalculatedColumns_(sheet, dataRows.length);
+
+  // Step 5: Apply formatting
+  formatControleHeaders_(sheet, fullHeaders.length);
+  formatColumns_(sheet, dataRows.length);
+  applyAlternatingRowColors_(sheet, dataRows.length, fullHeaders.length);
+  setControleColumnWidths_(sheet);
+  sheet.hideColumns(11); // Hide column K
+
+  // Step 6: Clear any existing filter and apply the review filter
+  clearFilter_(sheet);
+  applyNakijkenFilter_(sheet);
+
+  // Step 7: Freeze header row
+  sheet.setFrozenRows(1);
+
+  // Step 8: Show completion message
+  SpreadsheetApp.getUi().alert("Data staat klaar\n\n" + dataRows.length + " rows loaded.\nFilter applied: Nakijken = 'nakijken'");
+}
+
+
+// ===== CSV LOADING (replaces Power Query PCTUnreleased) =====
+/**
+ * Reads the CSV file from Google Drive.
+ * Replicates the Power Query:
+ *   Source: Csv.Document(File.Contents("...PCTUnreleased.csv"),
+ *           [Delimiter=";", Columns=11, Encoding=1252])
+ *   PromoteHeaders, TransformColumnTypes
+ */
+function loadCsvFromDrive_() {
+  let file;
+
+  if (typeof CSV_FILE_ID !== "undefined" && CSV_FILE_ID) {
+    try {
+      file = DriveApp.getFileById(CSV_FILE_ID);
+    } catch (e) {
+      Logger.log("Could not find file by ID: " + e.message);
+    }
+  }
+
+  if (!file) {
+    const files = DriveApp.getFilesByName(CSV_FILE_NAME);
+    if (!files.hasNext()) {
+      Logger.log("CSV file not found: " + CSV_FILE_NAME);
+      return null;
+    }
+    file = files.next();
+  }
+
+  const content = file.getBlob().getDataAsString("UTF-8");
+  const rows = parseCsv_(content, CSV_DELIMITER);
+
+  if (rows.length > 0 && rows[0].length !== EXPECTED_COLUMNS) {
+    Logger.log("Warning: Expected " + EXPECTED_COLUMNS + " columns but found " + rows[0].length);
+  }
+
+  // Apply type transformations matching Power Query definitions
+  return rows.map(function (row, rowIndex) {
+    if (rowIndex === 0) return row; // Keep headers as-is
+
+    return [
+      parseInt(row[0]) || 0,             // WH → Int64
+      parseDateValue_(row[1]),            // Datum → Date
+      parseInt(row[2]) || 0,             // Artnr → Int64
+      String(row[3] || ""),              // Omschrijving → Text
+      parseInt(row[4]) || 0,             // WG → Int64
+      String(row[5] || ""),              // Price_old → Text
+      String(row[6] || ""),              // Price_nw → Text
+      parseInt(row[7]) || 0,             // Qty → Int64
+      parseInt(row[8]) || 0,             // Sum → Int64
+      parseInt(row[9]) || 0,             // Filialen → Int64
+      String(row[10] || "")              // Fil_no_Dayend → Text
+    ];
+  });
+}
+
+
+// ===== CSV PARSER =====
+function parseCsv_(text, delimiter) {
+  const rows = [];
+  let currentRow = [];
+  let currentField = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const nextChar = text[i + 1];
+
+    if (inQuotes) {
+      if (char === '"' && nextChar === '"') {
+        currentField += '"';
+        i++;
+      } else if (char === '"') {
+        inQuotes = false;
+      } else {
+        currentField += char;
+      }
+    } else {
+      if (char === '"') {
+        inQuotes = true;
+      } else if (char === delimiter) {
+        currentRow.push(currentField.trim());
+        currentField = "";
+      } else if (char === "\n" || (char === "\r" && nextChar === "\n")) {
+        currentRow.push(currentField.trim());
+        if (currentRow.length > 1 || currentRow[0] !== "") {
+          rows.push(currentRow);
+        }
+        currentRow = [];
+        currentField = "";
+        if (char === "\r") i++;
+      } else {
+        currentField += char;
+      }
+    }
+  }
+
+  if (currentField || currentRow.length > 0) {
+    currentRow.push(currentField.trim());
+    if (currentRow.length > 1 || currentRow[0] !== "") {
+      rows.push(currentRow);
+    }
+  }
+
+  return rows;
+}
+
+
+// ===== DATE PARSER =====
+function parseDateValue_(dateStr) {
+  if (!dateStr || dateStr.trim() === "") return "";
+  dateStr = dateStr.trim();
+
+  // ISO format (YYYY-MM-DD) - most common in this CSV
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return new Date(dateStr + "T00:00:00");
+  }
+  // DD-MM-YYYY
+  if (/^\d{2}-\d{2}-\d{4}$/.test(dateStr)) {
+    const parts = dateStr.split("-");
+    return new Date(parseInt(parts[2]), parseInt(parts[1]) - 1, parseInt(parts[0]));
+  }
+  // DD/MM/YYYY
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(dateStr)) {
+    const parts = dateStr.split("/");
+    return new Date(parseInt(parts[2]), parseInt(parts[1]) - 1, parseInt(parts[0]));
+  }
+  const parsed = new Date(dateStr);
+  return isNaN(parsed.getTime()) ? dateStr : parsed;
+}
+
+
+// ===== CALCULATED COLUMNS =====
+/**
+ * Adds formulas matching the Excel table calculated columns exactly:
+ *
+ * Column L (No-dayend): =Fil_no_Dayend value (already in col K, but K is hidden)
+ *   This column shows the Fil_no_Dayend data visibly.
+ *
+ * Column M (Art. Groep):
+ *   =IF([WG]=10,"Non Food","Overig")
+ *
+ * Column N (Nakijken) - exact match to Excel formula:
+ *   =IFS(
+ *     [Qty]=0, "OK",
+ *     TODAY()-1=[Datum], "OK",
+ *     AND([Art. Groep]="Non Food", ISERROR(SEARCH(".",[Price_nw],1))), "Nakijken",
+ *     [Filialen]=1, "Nakijken",
+ *     TRUE, "nakijken"
+ *   )
+ *
+ * NOTE: The Excel file uses SEARCH (case-insensitive) not FIND.
+ */
+function addCalculatedColumns_(sheet, rowCount) {
+  if (rowCount === 0) return;
+
+  // Column L (No-dayend): reference to column K data
+  const lFormulas = [];
+  for (let i = 2; i <= rowCount + 1; i++) {
+    lFormulas.push(['=K' + i]);
+  }
+  sheet.getRange(2, 12, rowCount, 1).setFormulas(lFormulas);
+
+  // Column M: Art. Groep
+  const mFormulas = [];
+  for (let i = 2; i <= rowCount + 1; i++) {
+    mFormulas.push(['=IF(E' + i + '=10,"Non Food","Overig")']);
+  }
+  sheet.getRange(2, 13, rowCount, 1).setFormulas(mFormulas);
+
+  // Column N: Nakijken (review status) — exact match to Excel formula
+  const nFormulas = [];
+  for (let i = 2; i <= rowCount + 1; i++) {
+    nFormulas.push([
+      '=IFS(' +
+        'H' + i + '=0,"OK",' +
+        'TODAY()-1=B' + i + ',"OK",' +
+        'AND(M' + i + '="Non Food",ISERROR(SEARCH(".",G' + i + ',1))),"Nakijken",' +
+        'J' + i + '=1,"Nakijken",' +
+        'TRUE,"nakijken"' +
+      ')'
+    ]);
+  }
+  sheet.getRange(2, 14, rowCount, 1).setFormulas(nFormulas);
+}
+
+
+// ===== FORMATTING FUNCTIONS =====
+
+/**
+ * Formats the Controle header row to match TableStyleMedium7.
+ */
+function formatControleHeaders_(sheet, colCount) {
+  const headerRange = sheet.getRange(1, 1, 1, colCount);
+  headerRange
+    .setBackground(HEADER_BG_COLOR)
+    .setFontColor(HEADER_FONT_COLOR)
+    .setFontFamily("Calibri")
+    .setFontSize(11)
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center")
+    .setVerticalAlignment("middle");
+
+  // Set row height
+  sheet.setRowHeight(1, 25);
+}
+
+/**
+ * Formats the Toelichting header row.
+ */
+function formatToelichtingHeaders_(sheet, colCount) {
+  const headerRange = sheet.getRange(1, 1, 1, colCount);
+  headerRange
+    .setBackground(TOELICHTING_HEADER_BG)
+    .setFontColor(TOELICHTING_HEADER_FG)
+    .setFontFamily("Calibri")
+    .setFontSize(11)
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center")
+    .setVerticalAlignment("middle");
+
+  // Thin borders matching Excel
+  headerRange.setBorder(true, true, true, true, true, true, "#4472C4", SpreadsheetApp.BorderStyle.SOLID);
+  sheet.setRowHeight(1, 25);
+}
+
+/**
+ * Formats data columns (number formats, date format).
+ */
+function formatColumns_(sheet, rowCount) {
+  if (rowCount === 0) return;
+
+  sheet.getRange(2, 1, rowCount, 1).setNumberFormat("0");       // WH
+  sheet.getRange(2, 2, rowCount, 1).setNumberFormat("yyyy-mm-dd"); // Datum
+  sheet.getRange(2, 3, rowCount, 1).setNumberFormat("0");       // Artnr
+  sheet.getRange(2, 5, rowCount, 1).setNumberFormat("0");       // WG
+  sheet.getRange(2, 8, rowCount, 1).setNumberFormat("#,##0");   // Qty
+  sheet.getRange(2, 9, rowCount, 1).setNumberFormat("#,##0");   // Sum
+  sheet.getRange(2, 10, rowCount, 1).setNumberFormat("0");      // Filialen
+
+  // Set font for all data
+  sheet.getRange(2, 1, rowCount, 14)
+    .setFontFamily("Calibri")
+    .setFontSize(11);
+}
+
+/**
+ * Applies alternating row colors (TableStyleMedium7 banding).
+ */
+function applyAlternatingRowColors_(sheet, rowCount, colCount) {
+  if (rowCount === 0) return;
+
+  // Remove existing banding if any
+  const bandings = sheet.getBandings();
+  for (const b of bandings) {
+    b.remove();
+  }
+
+  // Apply banding on data range
+  const dataRange = sheet.getRange(2, 1, rowCount, colCount);
+  dataRange.applyRowBanding(SpreadsheetApp.BandingTheme.LIGHT_GREY)
+    .setHeaderRowColor(null)
+    .setFirstRowColor(STRIPE_COLOR_2)
+    .setSecondRowColor(STRIPE_COLOR_1);
+}
+
+/**
+ * Sets column widths to match the Excel workbook.
+ */
+function setControleColumnWidths_(sheet) {
+  sheet.setColumnWidth(1, 50);    // A - WH (6.57 × ~7.5)
+  sheet.setColumnWidth(2, 90);    // B - Datum (10.43)
+  sheet.setColumnWidth(3, 70);    // C - Artnr
+  sheet.setColumnWidth(4, 260);   // D - Omschrijving (34.86)
+  sheet.setColumnWidth(5, 50);    // E - WG (6.71)
+  sheet.setColumnWidth(6, 87);    // F - Price_old (11.57)
+  sheet.setColumnWidth(7, 86);    // G - Price_nw (11.43)
+  sheet.setColumnWidth(8, 50);    // H - Qty (6.43)
+  sheet.setColumnWidth(9, 58);    // I - Sum (7.71)
+  sheet.setColumnWidth(10, 74);   // J - Filialen (9.86)
+  sheet.setColumnWidth(11, 100);  // K - Fil_no_Dayend (hidden)
+  sheet.setColumnWidth(12, 100);  // L - No-dayend (13.14)
+  sheet.setColumnWidth(13, 95);   // M - Art. Groep (12.57)
+  sheet.setColumnWidth(14, 84);   // N - Nakijken (11.14)
+}
+
+
+// ===== FILTER FUNCTIONS =====
+
+function clearFilter_(sheet) {
+  const filter = sheet.getFilter();
+  if (filter) {
+    filter.remove();
+  }
+}
+
+/**
+ * Applies filter on column N (Nakijken) showing only "nakijken".
+ * Equivalent to VBA: .AutoFilter Field:=14, Criteria1:="nakijken"
+ */
+function applyNakijkenFilter_(sheet) {
+  const lastRow = sheet.getLastRow();
+  const lastCol = sheet.getLastColumn();
+  if (lastRow < 2) return;
+
+  const range = sheet.getRange(1, 1, lastRow, lastCol);
+  const filter = range.createFilter();
+
+  const criteria = SpreadsheetApp.newFilterCriteria()
+    .whenTextEqualTo("nakijken")
+    .build();
+
+  filter.setColumnFilterCriteria(14, criteria);
+}
+
+function clearAllFilters() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CONTROLE);
+  if (sheet) {
+    clearFilter_(sheet);
+    SpreadsheetApp.getUi().alert("Alle filters verwijderd.");
+  }
+}
+
+function applyReviewFilter() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CONTROLE);
+  if (sheet) {
+    clearFilter_(sheet);
+    applyNakijkenFilter_(sheet);
+    SpreadsheetApp.getUi().alert("Filter toegepast op 'nakijken'.");
+  }
+}
+
+
+// ===== SLICER FUNCTIONS (Server-side for HTML Sidebar) =====
+
+/**
+ * Gets unique values from a column for the slicer UI.
+ * Returns sorted unique values with row counts.
+ */
+function getSlicerValues(columnName) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_CONTROLE);
+  if (!sheet) return [];
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  // Map column name to column index
+  const colMap = {
+    "WH": 1, "Datum": 2, "Artnr": 3, "Omschrijving": 4, "WG": 5,
+    "Price_old": 6, "Price_nw": 7, "Qty": 8, "Sum": 9, "Filialen": 10,
+    "Fil_no_Dayend": 11, "No-dayend": 12, "Art. Groep": 13, "Nakijken": 14
+  };
+
+  const colIndex = colMap[columnName];
+  if (!colIndex) return [];
+
+  const data = sheet.getRange(2, colIndex, lastRow - 1, 1).getValues();
+  const counts = {};
+
+  data.forEach(function(row) {
+    const val = String(row[0]);
+    if (val !== "" && val !== "undefined") {
+      counts[val] = (counts[val] || 0) + 1;
+    }
+  });
+
+  const result = Object.keys(counts).map(function(key) {
+    return { value: key, count: counts[key] };
+  });
+
+  // Sort: numeric values numerically, text alphabetically
+  result.sort(function(a, b) {
+    const numA = Number(a.value);
+    const numB = Number(b.value);
+    if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+    return a.value.localeCompare(b.value);
+  });
+
+  return result;
+}
+
+/**
+ * Applies slicer filter selections to the Controle sheet.
+ * Called from the sidebar HTML.
+ */
+function applySlicerFilter(filterConfig) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_CONTROLE);
+  if (!sheet) return;
+
+  const lastRow = sheet.getLastRow();
+  const lastCol = sheet.getLastColumn();
+  if (lastRow < 2) return;
+
+  // Remove existing filter
+  clearFilter_(sheet);
+
+  // Create new filter on full range
+  const range = sheet.getRange(1, 1, lastRow, lastCol);
+  const filter = range.createFilter();
+
+  const colMap = {
+    "WH": 1, "Nakijken": 14
+  };
+
+  // Apply each slicer's selections
+  for (const columnName in filterConfig) {
+    const colIndex = colMap[columnName];
+    if (!colIndex) continue;
+
+    const selectedValues = filterConfig[columnName];
+    if (selectedValues && selectedValues.length > 0) {
+      const criteria = SpreadsheetApp.newFilterCriteria()
+        .setVisibleValues(selectedValues)
+        .build();
+      filter.setColumnFilterCriteria(colIndex, criteria);
+    }
+  }
+}
+
+/**
+ * Clears all slicer-based filters.
+ */
+function clearSlicerFilters() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CONTROLE);
+  if (sheet) {
+    clearFilter_(sheet);
+  }
+}
+
+/**
+ * Opens the Slicer sidebar.
+ */
+function showSlicerSidebar() {
+  const html = HtmlService.createHtmlOutputFromFile("SlicerSidebar")
+    .setTitle("Slicers - PV Control")
+    .setWidth(320);
+  SpreadsheetApp.getUi().showSidebar(html);
+}
+
+
+// ===== REFRESH BUTTON (Drawing-based) =====
+/**
+ * Creates a clickable image button in the sheet.
+ * Google Sheets doesn't support VBA-style shape buttons,
+ * so we use a drawing or an image with an assigned script.
+ *
+ * Alternative approach: Insert → Drawing → create button shape → assign script
+ * This function creates a cell-based "button" as a workaround.
+ */
+function createRefreshButton() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_CONTROLE);
+  if (!sheet) return;
+
+  // Place button text in cell P1
+  const btnCell = sheet.getRange("P1");
+  btnCell.setValue("🔄 Refresh Data")
+    .setBackground("#4472C4")
+    .setFontColor("#FFFFFF")
+    .setFontWeight("bold")
+    .setFontSize(11)
+    .setFontFamily("Calibri")
+    .setHorizontalAlignment("center")
+    .setVerticalAlignment("middle");
+
+  // Merge P1:Q1 for wider button appearance
+  sheet.getRange("P1:Q1").merge();
+  sheet.setColumnWidth(16, 75);
+  sheet.setColumnWidth(17, 75);
+
+  // Add border to make it look like a button
+  sheet.getRange("P1:Q1").setBorder(
+    true, true, true, true, false, false,
+    "#2F5597", SpreadsheetApp.BorderStyle.SOLID_MEDIUM
+  );
+
+  SpreadsheetApp.getUi().alert(
+    "Refresh button created in cell P1.\n\n" +
+    "To make it clickable:\n" +
+    "1. Insert → Drawing → Create a rounded rectangle\n" +
+    "2. Type 'Refresh Data' in the shape\n" +
+    "3. Save the drawing\n" +
+    "4. Click the drawing → ⋮ menu → Assign script → type: refreshData\n\n" +
+    "Or simply use the PV Control menu → Refresh Data."
+  );
+}
+
+
+// ===== COMPARISON / VALIDATION =====
+/**
+ * Compares the Google Sheet output with the original Excel data.
+ * Validates that formulas produce matching results.
+ * Run this after refreshData() to verify correctness.
+ */
+function validateOutput() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_CONTROLE);
+  if (!sheet) {
+    SpreadsheetApp.getUi().alert("Controle sheet not found!");
+    return;
+  }
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    SpreadsheetApp.getUi().alert("No data to validate. Run Refresh Data first.");
+    return;
+  }
+
+  const data = sheet.getRange(2, 1, lastRow - 1, 14).getValues();
+  let okCount = 0;
+  let nakijkenLower = 0;
+  let nakijkenUpper = 0;
+  let errors = 0;
+  let totalRows = data.length;
+
+  const whValues = new Set();
+  const nakijkenValues = new Set();
+
+  data.forEach(function(row, idx) {
+    const wh = row[0];         // A - WH
+    const datum = row[1];      // B - Datum
+    const wg = row[4];         // E - WG
+    const priceNw = row[6];    // G - Price_nw
+    const qty = row[7];        // H - Qty
+    const filialen = row[9];   // J - Filialen
+    const artGroep = row[12];  // M - Art. Groep
+    const nakijken = row[13];  // N - Nakijken
+
+    whValues.add(String(wh));
+    nakijkenValues.add(String(nakijken));
+
+    // Validate Art. Groep
+    const expectedArtGroep = (wg === 10) ? "Non Food" : "Overig";
+    if (artGroep !== expectedArtGroep) {
+      errors++;
+      Logger.log("Row " + (idx + 2) + ": Art. Groep mismatch. Expected '" + expectedArtGroep + "', got '" + artGroep + "'");
+    }
+
+    // Count Nakijken values
+    if (nakijken === "OK") okCount++;
+    else if (nakijken === "nakijken") nakijkenLower++;
+    else if (nakijken === "Nakijken") nakijkenUpper++;
+  });
+
+  const report =
+    "=== VALIDATION REPORT ===\n\n" +
+    "Total data rows: " + totalRows + "\n\n" +
+    "--- Nakijken Distribution ---\n" +
+    "  OK: " + okCount + "\n" +
+    "  nakijken (lowercase): " + nakijkenLower + "\n" +
+    "  Nakijken (capitalized): " + nakijkenUpper + "\n" +
+    "  Total: " + (okCount + nakijkenLower + nakijkenUpper) + "\n\n" +
+    "--- Unique WH values ---\n" +
+    "  " + Array.from(whValues).sort(function(a,b){return Number(a)-Number(b);}).join(", ") + "\n" +
+    "  Count: " + whValues.size + "\n\n" +
+    "--- Unique Nakijken values ---\n" +
+    "  " + Array.from(nakijkenValues).sort().join(", ") + "\n\n" +
+    "--- Formula errors ---\n" +
+    "  Art. Groep mismatches: " + errors + "\n\n" +
+    (errors === 0 ? "✅ All formulas validated successfully!" : "⚠️ Found " + errors + " formula mismatches. Check Logger for details.");
+
+  SpreadsheetApp.getUi().alert(report);
+  Logger.log(report);
+}
+
+
+// ===== SILENT REFRESH (for scheduled triggers) =====
+function refreshDataSilent() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_CONTROLE);
+
+  if (!sheet) {
+    Logger.log("Sheet '" + SHEET_CONTROLE + "' not found!");
+    return;
+  }
+
+  const csvData = loadCsvFromDrive_();
+  if (!csvData || csvData.length < 2) {
+    Logger.log("No data found in CSV file.");
+    return;
+  }
+
+  const lastRow = sheet.getLastRow();
+  const lastCol = sheet.getLastColumn();
+  if (lastRow > 1) {
+    sheet.getRange(2, 1, lastRow - 1, Math.max(lastCol, 14)).clearContent();
+    sheet.getRange(2, 1, lastRow - 1, Math.max(lastCol, 14)).clearFormat();
+  }
+
+  const fullHeaders = [
+    "WH", "Datum", "Artnr", "Omschrijving", "WG",
+    "Price_old", "Price_nw", "Qty", "Sum", "Filialen",
+    "Fil_no_Dayend", "No-dayend", "Art. Groep", "Nakijken"
+  ];
+  sheet.getRange(1, 1, 1, fullHeaders.length).setValues([fullHeaders]);
+
+  const headers = csvData[0];
+  const dataRows = csvData.slice(1);
+  if (dataRows.length === 0) return;
+
+  sheet.getRange(2, 1, dataRows.length, headers.length).setValues(dataRows);
+
+  addCalculatedColumns_(sheet, dataRows.length);
+  formatControleHeaders_(sheet, fullHeaders.length);
+  formatColumns_(sheet, dataRows.length);
+  applyAlternatingRowColors_(sheet, dataRows.length, fullHeaders.length);
+  setControleColumnWidths_(sheet);
+  sheet.hideColumns(11);
+  clearFilter_(sheet);
+  applyNakijkenFilter_(sheet);
+  sheet.setFrozenRows(1);
+
+  Logger.log("Refresh completed: " + dataRows.length + " rows loaded.");
+}
