@@ -1,0 +1,23 @@
+{
+  "name": "excel-to-sheets-analyzer",
+  "version": "1.0.0",
+  "description": "Analyzes Excel files and produces JSON manifests for Google Sheets conversion",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node test/test_parser.js",
+    "dev": "npx @google-cloud/functions-framework --target=analyzeExcel --port=8080",
+    "deploy": "gcloud functions deploy excel-analyzer --runtime=nodejs20 --trigger-http --allow-unauthenticated --entry-point=analyzeExcel --memory=512MB --timeout=120s --region=europe-west1 --source=.",
+    "deploy:authenticated": "gcloud functions deploy excel-analyzer --runtime=nodejs20 --trigger-http --no-allow-unauthenticated --entry-point=analyzeExcel --memory=512MB --timeout=120s --region=europe-west1 --source=."
+  },
+  "engines": {
+    "node": "20"
+  },
+  "dependencies": {
+    "@google-cloud/functions-framework": "^3.3.0",
+    "adm-zip": "^0.5.10",
+    "cfb": "^1.2.2",
+    "jszip": "^3.10.1",
+    "xlsx": "^0.18.5"
+  }
+}

@@ -1,0 +1,7 @@
+# Ignore test files and development artifacts
+test/
+.git
+.gitignore
+node_modules/
+*.md
+.env
