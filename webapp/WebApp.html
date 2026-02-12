@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <style>
+    /* ===== Reset & Base ===== */
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Google Sans', 'Segoe UI', Roboto, sans-serif; background: #f8f9fa; color: #202124; }
+
+    /* ===== Header ===== */
+    .header { background: linear-gradient(135deg, #4285F4, #3367D6); color: #fff; padding: 24px 32px; }
+    .header h1 { font-size: 24px; font-weight: 500; margin-bottom: 4px; }
+    .header p { font-size: 14px; opacity: 0.85; }
+
+    /* ===== Main Container ===== */
+    .container { max-width: 960px; margin: 0 auto; padding: 24px; }
+
+    /* ===== Upload Section ===== */
+    .upload-zone {
+      background: #fff; border: 2px dashed #dadce0; border-radius: 12px;
+      padding: 40px; text-align: center; cursor: pointer;
+      transition: border-color 0.2s, background 0.2s; margin-bottom: 24px;
+    }
+    .upload-zone:hover, .upload-zone.dragover {
+      border-color: #4285F4; background: #e8f0fe;
+    }
+    .upload-zone .icon { font-size: 48px; margin-bottom: 12px; }
+    .upload-zone h3 { font-size: 16px; color: #5f6368; margin-bottom: 8px; }
+    .upload-zone p { font-size: 13px; color: #80868b; }
+    .upload-zone input[type="file"] { display: none; }
+    .btn-browse {
+      display: inline-block; margin-top: 12px; padding: 8px 24px;
+      background: #4285F4; color: #fff; border: none; border-radius: 20px;
+      font-size: 14px; cursor: pointer; font-weight: 500;
+    }
+    .btn-browse:hover { background: #3367D6; }
+
+    /* ===== File Queue ===== */
+    .file-queue { background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin-bottom: 24px; overflow: hidden; }
+    .file-queue-header { padding: 16px 20px; border-bottom: 1px solid #e8eaed; display: flex; justify-content: space-between; align-items: center; }
+    .file-queue-header h2 { font-size: 16px; font-weight: 500; }
+    .file-queue-actions { display: flex; gap: 8px; }
+    .btn-action {
+      padding: 6px 16px; border-radius: 16px; font-size: 13px; cursor: pointer; font-weight: 500; border: none;
+    }
+    .btn-convert-all { background: #34A853; color: #fff; }
+    .btn-convert-all:hover { background: #2d8e47; }
+    .btn-clear-all { background: #fff; color: #5f6368; border: 1px solid #dadce0 !important; }
+    .btn-clear-all:hover { background: #f1f3f4; }
+
+    .file-list { list-style: none; }
+    .file-item {
+      padding: 12px 20px; border-bottom: 1px solid #f1f3f4;
+      display: flex; align-items: center; gap: 12px;
+    }
+    .file-item:last-child { border-bottom: none; }
+    .file-icon { font-size: 24px; }
+    .file-info { flex: 1; }
+    .file-name { font-size: 14px; font-weight: 500; }
+    .file-size { font-size: 12px; color: #80868b; }
+    .file-status {
+      padding: 4px 12px; border-radius: 12px; font-size: 12px; font-weight: 500;
+    }
+    .status-pending { background: #f1f3f4; color: #5f6368; }
+    .status-analyzing { background: #e8f0fe; color: #1a73e8; }
+    .status-converting { background: #fef7e0; color: #ea8600; }
+    .status-validating { background: #e6f4ea; color: #137333; }
+    .status-complete { background: #e6f4ea; color: #137333; }
+    .status-error { background: #fce8e6; color: #c5221f; }
+
+    .progress-bar { height: 4px; background: #e8eaed; border-radius: 2px; margin-top: 6px; overflow: hidden; }
+    .progress-fill { height: 100%; background: #4285F4; border-radius: 2px; transition: width 0.3s; }
+
+    .file-actions { display: flex; gap: 8px; }
+    .btn-small {
+      padding: 4px 12px; border-radius: 12px; font-size: 11px; cursor: pointer;
+      border: 1px solid #dadce0; background: #fff; color: #5f6368;
+    }
+    .btn-small:hover { background: #f1f3f4; }
+    .btn-small.primary { background: #4285F4; color: #fff; border-color: #4285F4; }
+    .btn-small.primary:hover { background: #3367D6; }
+
+    /* ===== Results ===== */
+    .result-card {
+      background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+      margin-bottom: 16px; overflow: hidden;
+    }
+    .result-header {
+      padding: 16px 20px; display: flex; justify-content: space-between; align-items: center;
+      cursor: pointer; border-bottom: 1px solid #e8eaed;
+    }
+    .result-header:hover { background: #f8f9fa; }
+    .result-title { font-size: 14px; font-weight: 500; }
+    .score-badge {
+      padding: 4px 12px; border-radius: 12px; font-size: 13px; font-weight: 600;
+    }
+    .score-high { background: #e6f4ea; color: #137333; }
+    .score-medium { background: #fef7e0; color: #ea8600; }
+    .score-low { background: #fce8e6; color: #c5221f; }
+
+    .result-body { padding: 16px 20px; display: none; }
+    .result-body.expanded { display: block; }
+
+    .feature-table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+    .feature-table th { text-align: left; padding: 8px; font-size: 12px; color: #80868b; border-bottom: 1px solid #e8eaed; }
+    .feature-table td { padding: 8px; font-size: 13px; border-bottom: 1px solid #f1f3f4; }
+    .feature-table .status-icon { font-size: 16px; }
+
+    .result-links { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
+    .result-links a {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 6px 14px; border-radius: 16px; font-size: 13px;
+      text-decoration: none; font-weight: 500;
+    }
+    .link-sheet { background: #e6f4ea; color: #137333; }
+    .link-download { background: #e8f0fe; color: #1a73e8; }
+
+    /* ===== Empty State ===== */
+    .empty-state { text-align: center; padding: 40px; color: #80868b; }
+    .empty-state .icon { font-size: 48px; margin-bottom: 8px; }
+
+    /* ===== Toast ===== */
+    .toast {
+      position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+      padding: 12px 24px; border-radius: 8px; font-size: 14px; font-weight: 500;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 1000;
+      transition: opacity 0.3s; opacity: 0;
+    }
+    .toast.show { opacity: 1; }
+    .toast.success { background: #34A853; color: #fff; }
+    .toast.error { background: #EA4335; color: #fff; }
+    .toast.info { background: #4285F4; color: #fff; }
+
+    /* ===== Footer ===== */
+    .footer { text-align: center; padding: 16px; font-size: 12px; color: #80868b; }
+
+    /* ===== Responsive ===== */
+    @media (max-width: 640px) {
+      .container { padding: 16px; }
+      .upload-zone { padding: 24px; }
+      .file-item { flex-wrap: wrap; }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <h1>Excel → Google Sheets Converter</h1>
+    <p>Convert Excel workbooks with macros, Power Query, and slicers to Google Sheets</p>
+  </div>
+
+  <div class="container">
+    <!-- Upload Zone -->
+    <div class="upload-zone" id="uploadZone" onclick="document.getElementById('fileInput').click()">
+      <div class="icon">📂</div>
+      <h3>Drop Excel files here or click to browse</h3>
+      <p>Supports .xlsx and .xlsm files (max 50MB each)</p>
+      <button class="btn-browse" onclick="event.stopPropagation(); document.getElementById('fileInput').click()">Browse Files</button>
+      <input type="file" id="fileInput" accept=".xlsx,.xlsm" multiple onchange="handleFiles(this.files)">
+    </div>
+
+    <!-- Hidden form for google.script.run file upload -->
+    <form id="uploadForm" style="display:none;">
+      <input type="file" name="file" id="uploadFormFile">
+    </form>
+
+    <!-- File Queue -->
+    <div class="file-queue" id="fileQueue" style="display: none;">
+      <div class="file-queue-header">
+        <h2>Files (<span id="fileCount">0</span>)</h2>
+        <div class="file-queue-actions">
+          <button class="btn-action btn-convert-all" onclick="convertAll()">Convert All</button>
+          <button class="btn-action btn-clear-all" onclick="clearAll()">Clear All</button>
+        </div>
+      </div>
+      <ul class="file-list" id="fileList"></ul>
+    </div>
+
+    <!-- Results -->
+    <div id="results"></div>
+
+    <!-- Empty State -->
+    <div class="empty-state" id="emptyState">
+      <div class="icon">📊</div>
+      <p>Upload Excel files to get started</p>
+    </div>
+  </div>
+
+  <div class="footer">
+    Powered by Google Apps Script · Excel-to-Sheets Converter v1.0
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== State =====
+    const files = [];
+    let converting = false;
+
+    // ===== Drag & Drop =====
+    const zone = document.getElementById('uploadZone');
+    zone.addEventListener('dragover', function(e) { e.preventDefault(); zone.classList.add('dragover'); });
+    zone.addEventListener('dragleave', function() { zone.classList.remove('dragover'); });
+    zone.addEventListener('drop', function(e) {
+      e.preventDefault();
+      zone.classList.remove('dragover');
+      handleFiles(e.dataTransfer.files);
+    });
+
+    // ===== File Handling =====
+    function handleFiles(fileList) {
+      for (let i = 0; i < fileList.length; i++) {
+        const f = fileList[i];
+        if (!f.name.match(/\.xlsx?i?$/i) && !f.name.match(/\.xlsm$/i)) {
+          showToast('Only .xlsx and .xlsm files are accepted', 'error');
+          continue;
+        }
+        if (f.size > 50 * 1024 * 1024) {
+          showToast(f.name + ' exceeds 50MB limit', 'error');
+          continue;
+        }
+
+        const fileEntry = {
+          id: 'file_' + Date.now() + '_' + i,
+          name: f.name,
+          size: f.size,
+          sizeFormatted: formatSize(f.size),
+          status: 'pending',
+          progress: 0,
+          blob: f,
+          fileId: null,
+          manifest: null,
+          result: null,
+        };
+        files.push(fileEntry);
+      }
+
+      renderFileList();
+      document.getElementById('fileInput').value = '';
+    }
+
+    // ===== Render =====
+    function renderFileList() {
+      const list = document.getElementById('fileList');
+      const queue = document.getElementById('fileQueue');
+      const empty = document.getElementById('emptyState');
+
+      if (files.length === 0) {
+        queue.style.display = 'none';
+        empty.style.display = 'block';
+        return;
+      }
+
+      queue.style.display = 'block';
+      empty.style.display = 'none';
+      document.getElementById('fileCount').textContent = files.length;
+
+      let html = '';
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        html += '<li class="file-item" id="' + f.id + '">';
+        html += '  <span class="file-icon">📄</span>';
+        html += '  <div class="file-info">';
+        html += '    <div class="file-name">' + f.name + '</div>';
+        html += '    <div class="file-size">' + f.sizeFormatted + '</div>';
+        if (f.progress > 0 && f.progress < 100) {
+          html += '    <div class="progress-bar"><div class="progress-fill" style="width:' + f.progress + '%"></div></div>';
+        }
+        html += '  </div>';
+        html += '  <span class="file-status status-' + f.status + '">' + statusLabel(f.status) + '</span>';
+        html += '  <div class="file-actions">';
+        if (f.status === 'pending') {
+          html += '    <button class="btn-small primary" onclick="analyzeOne(' + i + ')">Analyze</button>';
+        } else if (f.status === 'analyzed') {
+          html += '    <button class="btn-small primary" onclick="convertOne(' + i + ')">Convert</button>';
+        } else if (f.status === 'complete') {
+          html += '    <button class="btn-small" onclick="viewReport(' + i + ')">Report</button>';
+        }
+        html += '    <button class="btn-small" onclick="removeFile(' + i + ')">✕</button>';
+        html += '  </div>';
+        html += '</li>';
+      }
+      list.innerHTML = html;
+    }
+
+    function statusLabel(status) {
+      const labels = {
+        pending: 'Pending', analyzing: 'Analyzing...', analyzed: 'Analyzed',
+        converting: 'Converting...', validating: 'Validating...', complete: 'Complete', error: 'Error'
+      };
+      return labels[status] || status;
+    }
+
+    // ===== Upload & Analyze =====
+    function analyzeOne(index) {
+      const f = files[index];
+      f.status = 'analyzing';
+      f.progress = 10;
+      renderFileList();
+
+      // Use a hidden form to pass the file blob via google.script.run.
+      // google.script.run can only serialize file blobs from actual <form> elements.
+      const uploadFormFile = document.getElementById('uploadFormFile');
+      const uploadForm = document.getElementById('uploadForm');
+
+      // Set the file on the hidden form input using DataTransfer
+      const dt = new DataTransfer();
+      dt.items.add(f.blob);
+      uploadFormFile.files = dt.files;
+
+      // Upload via form element
+      google.script.run
+        .withSuccessHandler(function(uploadResult) {
+          f.fileId = uploadResult.fileId;
+          f.progress = 30;
+          renderFileList();
+
+          // Now analyze
+          google.script.run
+            .withSuccessHandler(function(manifest) {
+              f.manifest = manifest;
+              f.status = 'analyzed';
+              f.progress = 100;
+              renderFileList();
+              showToast(f.name + ' analyzed: ' + manifest.metadata.convertibilityScore + '% convertible', 'success');
+              renderResult(index);
+            })
+            .withFailureHandler(function(err) {
+              f.status = 'error';
+              renderFileList();
+              showToast('Analysis failed: ' + err.message, 'error');
+            })
+            .analyzeFile(uploadResult.fileId);
+        })
+        .withFailureHandler(function(err) {
+          f.status = 'error';
+          renderFileList();
+          showToast('Upload failed: ' + err.message, 'error');
+        })
+        .uploadFile(uploadForm);
+    }
+
+    // ===== Convert =====
+    function convertOne(index) {
+      const f = files[index];
+      if (!f.fileId || !f.manifest) {
+        showToast('Analyze the file first', 'error');
+        return;
+      }
+
+      f.status = 'converting';
+      f.progress = 10;
+      renderFileList();
+
+      google.script.run
+        .withSuccessHandler(function(result) {
+          f.result = result;
+          f.status = 'complete';
+          f.progress = 100;
+          renderFileList();
+          renderResult(index);
+          showToast(f.name + ' converted successfully!', 'success');
+        })
+        .withFailureHandler(function(err) {
+          f.status = 'error';
+          renderFileList();
+          showToast('Conversion failed: ' + err.message, 'error');
+        })
+        .convertFile(f.fileId, null);
+    }
+
+    function convertAll() {
+      // Process files sequentially to avoid conflicts with the hidden form
+      const pending = [];
+      const analyzed = [];
+      for (let i = 0; i < files.length; i++) {
+        if (files[i].status === 'pending') pending.push(i);
+        else if (files[i].status === 'analyzed') analyzed.push(i);
+      }
+      // Convert already-analyzed files immediately
+      analyzed.forEach(function(i) { convertOne(i); });
+      // For pending files, chain analyze then convert sequentially
+      processQueue(pending, 0);
+    }
+
+    function processQueue(queue, pos) {
+      if (pos >= queue.length) return;
+      const idx = queue[pos];
+      const f = files[idx];
+      f.status = 'analyzing';
+      f.progress = 10;
+      renderFileList();
+
+      const uploadFormFile = document.getElementById('uploadFormFile');
+      const uploadForm = document.getElementById('uploadForm');
+      const dt = new DataTransfer();
+      dt.items.add(f.blob);
+      uploadFormFile.files = dt.files;
+
+      google.script.run
+        .withSuccessHandler(function(uploadResult) {
+          f.fileId = uploadResult.fileId;
+          f.progress = 30;
+          renderFileList();
+          google.script.run
+            .withSuccessHandler(function(manifest) {
+              f.manifest = manifest;
+              f.status = 'analyzed';
+              f.progress = 100;
+              renderFileList();
+              renderResult(idx);
+              // Auto-convert after analysis
+              convertOne(idx);
+              // Process next file in queue
+              processQueue(queue, pos + 1);
+            })
+            .withFailureHandler(function(err) {
+              f.status = 'error';
+              renderFileList();
+              showToast('Analysis failed: ' + err.message, 'error');
+              processQueue(queue, pos + 1);
+            })
+            .analyzeFile(uploadResult.fileId);
+        })
+        .withFailureHandler(function(err) {
+          f.status = 'error';
+          renderFileList();
+          showToast('Upload failed: ' + err.message, 'error');
+          processQueue(queue, pos + 1);
+        })
+        .uploadFile(uploadForm);
+    }
+
+    // ===== Results =====
+    function renderResult(index) {
+      const f = files[index];
+      const container = document.getElementById('results');
+      const existingCard = document.getElementById('result_' + f.id);
+      if (existingCard) existingCard.remove();
+
+      if (!f.manifest && !f.result) return;
+
+      const score = f.manifest ? f.manifest.metadata.convertibilityScore : 0;
+      const scoreClass = score >= 75 ? 'score-high' : score >= 50 ? 'score-medium' : 'score-low';
+
+      let html = '<div class="result-card" id="result_' + f.id + '">';
+      html += '  <div class="result-header" onclick="toggleResult(\'' + f.id + '\')">';
+      html += '    <span class="result-title">' + f.name + '</span>';
+      html += '    <span class="score-badge ' + scoreClass + '">' + score + '% Convertible</span>';
+      html += '  </div>';
+      html += '  <div class="result-body" id="resultBody_' + f.id + '">';
+
+      // Analysis method badge
+      if (f.manifest && f.manifest.metadata && f.manifest.metadata.analysisMethod) {
+        var method = f.manifest.metadata.analysisMethod;
+        var methodLabel = method === 'cloudFunction' ? '☁️ Full Analysis (Cloud Function)' : '💻 Basic Analysis (Local)';
+        var methodStyle = method === 'cloudFunction' ? 'background:#e8f0fe;color:#1a73e8' : 'background:#fef7e0;color:#ea8600';
+        html += '    <p style="margin-bottom:12px"><span style="padding:4px 10px;border-radius:12px;font-size:12px;font-weight:500;' + methodStyle + '">' + methodLabel + '</span></p>';
+      }
+
+      // Feature table
+      if (f.manifest && f.manifest.conversionNotes) {
+        html += '    <table class="feature-table">';
+        html += '      <tr><th>Feature</th><th>Status</th><th>Details</th></tr>';
+        f.manifest.conversionNotes.forEach(function(note) {
+          const icon = note.status === 'full' ? '✅' : note.status === 'partial' ? '⚠️' : '❌';
+          html += '      <tr><td>' + note.feature + '</td><td class="status-icon">' + icon + '</td><td>' + note.note + '</td></tr>';
+        });
+        html += '    </table>';
+      }
+
+      // Validation results
+      if (f.result && f.result.validationResults) {
+        const vr = f.result.validationResults;
+        html += '    <p style="margin-top:12px"><strong>Validation:</strong> ' + vr.passed + ' passed, ' + vr.failed + ' failed, ' + vr.warnings + ' warnings</p>';
+      }
+
+      // Links
+      if (f.result) {
+        html += '    <div class="result-links">';
+        if (f.result.spreadsheetUrl) {
+          html += '      <a href="' + f.result.spreadsheetUrl + '" target="_blank" class="link-sheet">📊 Open Google Sheet</a>';
+        }
+        html += '    </div>';
+      }
+
+      html += '  </div>';
+      html += '</div>';
+
+      container.insertAdjacentHTML('beforeend', html);
+    }
+
+    function toggleResult(id) {
+      const body = document.getElementById('resultBody_' + id);
+      body.classList.toggle('expanded');
+    }
+
+    function viewReport(index) {
+      const f = files[index];
+      if (f.result) {
+        toggleResult(f.id);
+        const body = document.getElementById('resultBody_' + f.id);
+        if (!body.classList.contains('expanded')) {
+          body.classList.add('expanded');
+        }
+      }
+    }
+
+    // ===== Utilities =====
+    function removeFile(index) {
+      files.splice(index, 1);
+      renderFileList();
+    }
+
+    function clearAll() {
+      files.length = 0;
+      renderFileList();
+      document.getElementById('results').innerHTML = '';
+    }
+
+    function formatSize(bytes) {
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+
+    function showToast(msg, type) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.className = 'toast show ' + (type || 'info');
+      setTimeout(function() { toast.classList.remove('show'); }, 3000);
+    }
+  </script>
+</body>
+</html>
